@@ -7,10 +7,11 @@ An Omarchy shell bar widget and keyboard-driven panel for connecting to TunnelBe
 ## Features
 
 - Live bar indicator showing connection state and active country
+- Bundled TunnelBear OpenVPN server profiles (`profiles/`) with optional user override in `~/.config/tunnelbear-vpn/profiles/`
 - Keyboard-driven popup panel with instant country filtering (`Enter` connects to the top match, `Esc` clears or closes)
-- One-click connect/switch between TunnelBear OpenVPN locations, or right-click the bar icon to quickly disconnect
+- One-click connect/switch between 44 TunnelBear locations, with automatic rollback to the previous tunnel if a switch fails
+- Runs without elevated privileges — connections are managed via `nmcli` and temporary `0600` password files cleaned up on exit
 - Follows Omarchy's active theme, fonts, animations, and translations live
-- No `sudo` or `pkexec` is required at runtime — connections are managed via `nmcli` and temporary `0600` password files
 
 ## External Dependencies
 
@@ -22,19 +23,23 @@ Make sure the following packages are installed on your system:
 
 ## Setup
 
-1. Download TunnelBear's OpenVPN configuration archive (`openvpn.zip`) from your TunnelBear account and extract the `.ovpn` files and CA certificate into `~/.config/tunnelbear-vpn/profiles/`:
+Create `~/.config/tunnelbear-vpn/credentials` with private permissions from the start, entering your TunnelBear email and password interactively so the password never appears in shell history:
 
-   ```bash
-   mkdir -p ~/.config/tunnelbear-vpn/profiles
-   unzip -o -j ~/Downloads/openvpn.zip "*.ovpn" "*.crt" -x "__MACOSX/*" -d ~/.config/tunnelbear-vpn/profiles/
-   ```
+```bash
+install -d -m 700 ~/.config/tunnelbear-vpn
+(umask 077 && read -rp 'TunnelBear email: ' tb_user && read -rsp 'TunnelBear password: ' tb_pass && printf '\n' && printf '%s\n%s\n' "$tb_user" "$tb_pass" > ~/.config/tunnelbear-vpn/credentials)
+```
 
-2. Create `~/.config/tunnelbear-vpn/credentials` with your TunnelBear email on line 1 and password on line 2, restricted to your user:
+`tunnelbear-ctl` enforces that `~/.config/tunnelbear-vpn/credentials` is a regular file owned by your user with `0600` (or `0400`) permissions before reading it.
 
-   ```bash
-   printf 'email@example.com\npassword\n' > ~/.config/tunnelbear-vpn/credentials
-   chmod 600 ~/.config/tunnelbear-vpn/credentials
-   ```
+### Updating OpenVPN Profiles (Optional)
+
+The plugin ships with TunnelBear's OpenVPN profiles and CA certificate under `profiles/`. If TunnelBear updates its server list or CA certificate in the future, you can override the bundled profiles by extracting a fresh `openvpn.zip` into `~/.config/tunnelbear-vpn/profiles/`:
+
+```bash
+install -d -m 700 ~/.config/tunnelbear-vpn/profiles
+unzip -o -j ~/Downloads/openvpn.zip "*.ovpn" "*.crt" -x "__MACOSX/*" -d ~/.config/tunnelbear-vpn/profiles/
+```
 
 ## Installation
 
@@ -60,7 +65,7 @@ omarchy bar remove io.github.damiaojr.tunnelbear
 omarchy plugin remove io.github.damiaojr.tunnelbear
 ```
 
-Optionally remove your local profiles and credentials:
+Optionally remove your local credentials and any custom profile overrides:
 
 ```bash
 rm -rf ~/.config/tunnelbear-vpn

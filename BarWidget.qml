@@ -20,6 +20,7 @@ BarWidget {
   property string pendingCountry: ""
   property bool hasNmOpenvpn: true
   property bool hasCredentials: true
+  property bool credentialsPermissionsOk: true
   property var profiles: []
   property string filterText: ""
   property string lastError: ""
@@ -120,6 +121,7 @@ BarWidget {
         root.country = root.sanitizePlain(parsed.country || "")
         root.hasNmOpenvpn = parsed.hasNmOpenvpn !== false
         root.hasCredentials = parsed.hasCredentials !== false
+        root.credentialsPermissionsOk = parsed.credentialsPermissionsOk !== false
         if (Array.isArray(parsed.profiles)) {
           var clean = []
           for (var i = 0; i < parsed.profiles.length && i < 100; i++) {
@@ -275,7 +277,7 @@ BarWidget {
         }
 
         Rectangle {
-          visible: !root.hasNmOpenvpn || !root.hasProfiles || !root.hasCredentials || root.lastError.length > 0
+          visible: !root.hasNmOpenvpn || !root.hasProfiles || !root.credentialsPermissionsOk || !root.hasCredentials || root.lastError.length > 0
           Layout.fillWidth: true
           radius: Style.cornerRadius
           color: Qt.alpha(Commons.Color.popups.text, 0.12)
@@ -296,7 +298,9 @@ BarWidget {
                   ? strings.t("setup.missing_pkg")
                   : (!root.hasProfiles
                       ? strings.t("setup.missing_profiles")
-                      : strings.t("setup.missing_creds")))
+                      : (!root.credentialsPermissionsOk
+                          ? strings.t("setup.bad_creds_perms")
+                          : strings.t("setup.missing_creds"))))
           }
         }
 
