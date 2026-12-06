@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+USER_CONFIG_DIR="${HOME}/.config/tunnelbear-vpn"
+USER_PROFILES_DIR="${USER_CONFIG_DIR}/profiles"
+LEGACY_PROFILES_DIR="${SCRIPT_DIR}/profiles"
+CREDS_FILE="${USER_CONFIG_DIR}/credentials"
+
+resolve_profiles_dir() {
+  if [[ -d "${USER_PROFILES_DIR}" ]] && compgen -G "${USER_PROFILES_DIR}/TunnelBear *.ovpn" >/dev/null 2>&1; then
+    printf '%s' "${USER_PROFILES_DIR}"
+  elif [[ -d "${LEGACY_PROFILES_DIR}" ]] && compgen -G "${LEGACY_PROFILES_DIR}/TunnelBear *.ovpn" >/dev/null 2>&1; then
+    printf '%s' "${LEGACY_PROFILES_DIR}"
+  else
+    printf '%s' "${USER_PROFILES_DIR}"
+  fi
+}
+
+has_nm_openvpn() {
+  [[ -f /usr/lib/NetworkManager/VPN/nm-openvpn-service.name ]]
+}
+
+has_credentials() {
+  [[ -f "${CREDS_FILE}" ]] && [[ $(wc -l < "${CREDS_FILE}") -ge 2 ]]
+}
+
+active_country() {
+  local name type state
+  while IFS=: read -r name type state; do
+    if [[ "${type}" == "vpn" && "${state}" == "activated" && "${name}" == TunnelBear\ * ]]; then
+      printf '%s' "${name#TunnelBear }"
+      return 0
+    fi
+  done < <(nmcli -t -f NAME,TYPE,STATE connection show --active 2>/dev/null || true)
+  return 1
+}
+
+cmd_status() {
+  local profiles_dir
+  profiles_dir="$(resolve_profiles_dir)"
+
+  local connected="false"
+  local country=""
+  if country="$(active_country)"; then
+    connected="true"
+  else
+    country=""
+  fi
+
+  local nm_ok="false"
+  if has_nm_openvpn; then
+    nm_ok="true"
+  fi
+
+  local creds_ok="false"
+  if has_credentials; then
+    creds_ok="true"
+  fi
+
+  local profiles_json="[]"
+  if [[ -d "${profiles_dir}" ]]; then
+    local names=()
+    local f base
+    while IFS= read -r -d '' f; do
+      base="$(basename "${f}" .ovpn)"
+      base="${base#TunnelBear }"
+      names+=("${base}")
+    done < <(find "${profiles_dir}" -maxdepth 1 -type f -name 'TunnelBear *.ovpn' -print0 | sort -z)
+
+    if [[ ${#names[@]} -gt 0 ]]; then
+      profiles_json="$(printf '%s\n' "${names[@]}" | jq -R . | jq -s .)"
+    fi
+  fi
+
+  jq -n \
+    --argjson connected "${connected}" \
+    --arg country "${country}" \
+    --argjson hasNmOpenvpn "${nm_ok}" \
+    --argjson hasCredentials "${creds_ok}" \
+    --argjson profiles "${profiles_json}" \
+    '{
+      connected: $connected,
+      country: $country,
+      hasNmOpenvpn: $hasNmOpenvpn,
+      hasCredentials: $hasCredentials,
+      profiles: $profiles
+    }'
+}
+
+cmd_disconnect() {
+  local name type state
+  while IFS=: read -r name type state; do
+    if [[ "${type}" == "vpn" && "${name}" == TunnelBear\ * ]]; then
+      nmcli connection down "${name}" >/dev/null 2>&1 || true
+    fi
+  done < <(nmcli -t -f NAME,TYPE,STATE connection show --active 2>/dev/null || true)
+}
+
+cmd_connect() {
+  local country="${1:-}"
+  if [[ -z "${country}" || "${country}" == *"/"* || "${country}" == *".."* ]]; then
+    echo "Invalid country name" >&2
+    exit 1
+  fi
+
+  local profiles_dir
+  profiles_dir="$(resolve_profiles_dir)"
+
+  local ovpn_file="${profiles_dir}/TunnelBear ${country}.ovpn"
+  if [[ ! -f "${ovpn_file}" ]]; then
+    echo "Profile not found: ${country}" >&2
+    exit 1
+  fi
+
+  if ! has_nm_openvpn; then
+    echo "Missing networkmanager-openvpn package" >&2
+    exit 1
+  fi
+
+  if ! has_credentials; then
+    echo "Missing credentials file: ${CREDS_FILE}" >&2
+    exit 1
+  fi
+
+  local username password
+  username="$(sed -n '1p' "${CREDS_FILE}" | tr -d '\r')"
+  password="$(sed -n '2p' "${CREDS_FILE}" | tr -d '\r')"
+  if [[ -z "${username}" || -z "${password}" ]]; then
+    echo "Credentials file must contain username on line 1 and password on line 2" >&2
+    exit 1
+  fi
+
+  local conn_name="TunnelBear ${country}"
+
+  cmd_disconnect
+
+  if ! nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq "${conn_name}"; then
+    (
+      cd "${profiles_dir}"
+      nmcli connection import type openvpn file "${ovpn_file}" >/dev/null
+    )
+  fi
+
+  nmcli connection modify "${conn_name}" \
+    vpn.user-name "${username}" \
+    +vpn.data "username=${username}" >/dev/null
+
+  local passwd_file
+  passwd_file="$(mktemp)"
+  chmod 600 "${passwd_file}"
+  trap 'rm -f "${passwd_file}"' RETURN
+  printf 'vpn.secrets.password:%s\n' "${password}" > "${passwd_file}"
+
+  local err_out
+  if ! err_out="$(nmcli connection up "${conn_name}" passwd-file "${passwd_file}" 2>&1 >/dev/null)"; then
+    if journalctl -n 20 --since "60 seconds ago" -t nm-openvpn --no-pager 2>/dev/null | grep -q "AUTH_FAILED"; then
+      echo "Authentication failed — check email and password in ~/.config/tunnelbear-vpn/credentials" >&2
+    else
+      printf '%s\n' "${err_out}" >&2
+    fi
+    exit 1
+  fi
+}
+
+case "${1:-status}" in
+  status)
+    cmd_status
+    ;;
+  connect)
+    shift
+    cmd_connect "${1:-}"
+    ;;
+  disconnect)
+    cmd_disconnect
+    ;;
+  *)
+    echo "Usage: $0 {status|connect <country>|disconnect}" >&2
+    exit 1
+    ;;
+esac

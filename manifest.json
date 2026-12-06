@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.damiaojr.tunnelbear",
+  "name": "TunnelBear VPN",
+  "version": "1.0.0",
+  "author": "damiaojr",
+  "description": "Connect to TunnelBear OpenVPN servers from the Omarchy bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "TunnelBear VPN",
+    "description": "Connect to TunnelBear OpenVPN servers from the Omarchy bar",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

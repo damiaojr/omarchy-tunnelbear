@@ -1,0 +1,4 @@
+profiles/
+*.ovpn
+*.crt
+credentials

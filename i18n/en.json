@@ -1,0 +1,21 @@
+{
+  "title": "TunnelBear VPN",
+  "status.connected": "Connected · %1",
+  "status.disconnected": "Disconnected",
+  "status.connecting": "Connecting to %1…",
+  "status.disconnecting": "Disconnecting…",
+  "tooltip.connected": "TunnelBear VPN: Connected to %1 (right-click to disconnect)",
+  "tooltip.disconnected": "TunnelBear VPN: Disconnected (click to connect)",
+  "tooltip.busy": "TunnelBear VPN: %1",
+  "action.disconnect": "Disconnect",
+  "search.placeholder": "Filter countries…",
+  "setup.missing_pkg": "Install the networkmanager-openvpn package to connect.",
+  "setup.missing_profiles": "Unzip TunnelBear OpenVPN profiles into ~/.config/tunnelbear-vpn/profiles/",
+  "setup.missing_creds": "Add your TunnelBear email (line 1) and password (line 2) to ~/.config/tunnelbear-vpn/credentials",
+  "empty.profiles": "No TunnelBear profiles found",
+  "empty.matches": "No matching countries",
+  "profiles.count": {
+    "one": "%1 location",
+    "other": "%1 locations"
+  }
+}
