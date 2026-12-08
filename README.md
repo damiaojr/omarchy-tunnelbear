@@ -9,7 +9,7 @@ An Omarchy shell bar widget and keyboard-driven panel for connecting to TunnelBe
 - Live bar indicator showing connection state and active country
 - Bundled TunnelBear OpenVPN server profiles (`profiles/`) with optional user override in `~/.config/tunnelbear-vpn/profiles/`
 - Keyboard-driven popup panel with instant country filtering (`Enter` connects to the top match, `Esc` clears or closes)
-- One-click connect/switch between 44 TunnelBear locations using make-before-break handoff — the new tunnel activates before the previous tunnel disconnects, preserving VPN coverage if a switch fails
+- One-click connect/switch between 44 TunnelBear locations using serialized make-before-break handoff — the new tunnel activates before the previous tunnel disconnects, preserving VPN coverage and tracking any unfinished transition cleanup for automatic or manual retry
 - Runs without elevated privileges — connections are managed via `nmcli` and temporary `0600` password files cleaned up on exit
 - Follows Omarchy's active theme, fonts, animations, and translations live
 
@@ -55,6 +55,7 @@ omarchy bar put io.github.damiaojr.tunnelbear --section right
 - **Left-click** the shield icon in the bar to open the country picker panel.
 - Type to filter countries, press **Enter** or click a country to connect.
 - Click **Disconnect** (or **right-click** the bar icon) to disconnect the active VPN tunnel.
+- If a switch ever leaves unfinished transition cleanup (for example after an interrupted NetworkManager change), click **Retry cleanup** in the panel header or run `./tunnelbear-ctl cleanup` to finish restoring routes and endpoints before switching again.
 
 ## Removal
 

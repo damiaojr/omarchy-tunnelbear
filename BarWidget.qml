@@ -21,6 +21,7 @@ BarWidget {
   property bool hasNmOpenvpn: true
   property bool hasCredentials: true
   property bool credentialsPermissionsOk: true
+  property bool pendingCleanup: false
   property var profiles: []
   property string filterText: ""
   property string lastError: ""
@@ -85,6 +86,17 @@ BarWidget {
     actionProcess.running = true
   }
 
+  function retryCleanup() {
+    if (root.busy) return
+    root.lastError = ""
+    root.busy = true
+    root.busyAction = "cleanup"
+    root.pendingCountry = ""
+    actionProcess._err = ""
+    actionProcess.command = [root.helperPath, "cleanup"]
+    actionProcess.running = true
+  }
+
   Component.onCompleted: {
     refreshStatus()
   }
@@ -122,6 +134,7 @@ BarWidget {
         root.hasNmOpenvpn = parsed.hasNmOpenvpn !== false
         root.hasCredentials = parsed.hasCredentials !== false
         root.credentialsPermissionsOk = parsed.credentialsPermissionsOk !== false
+        root.pendingCleanup = Boolean(parsed.pendingCleanup)
         if (Array.isArray(parsed.profiles)) {
           var clean = []
           for (var i = 0; i < parsed.profiles.length && i < 100; i++) {
@@ -170,7 +183,9 @@ BarWidget {
       ? strings.t("tooltip.busy").arg(
           root.busyAction === "connect"
             ? strings.t("status.connecting").arg(root.sanitizePlain(root.pendingCountry))
-            : strings.t("status.disconnecting")
+            : (root.busyAction === "cleanup"
+                ? strings.t("status.cleaning")
+                : strings.t("status.disconnecting"))
         )
       : (root.connected
           ? strings.t("tooltip.connected").arg(root.sanitizePlain(root.country))
@@ -236,6 +251,30 @@ BarWidget {
           }
 
           Rectangle {
+            visible: root.pendingCleanup && !root.busy
+            radius: Style.cornerRadius
+            color: Qt.alpha(Commons.Color.popups.text, 0.12)
+            implicitWidth: retryCleanupLabel.implicitWidth + Style.space(14)
+            implicitHeight: retryCleanupLabel.implicitHeight + Style.space(6)
+
+            Text {
+              id: retryCleanupLabel
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: strings.t("action.retry_cleanup")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.retryCleanup()
+            }
+          }
+
+          Rectangle {
             visible: root.connected && !root.busy
             radius: Style.cornerRadius
             color: Qt.alpha(Commons.Color.popups.text, 0.12)
@@ -266,7 +305,9 @@ BarWidget {
           text: root.busy
             ? (root.busyAction === "connect"
                 ? strings.t("status.connecting").arg(root.pendingCountry)
-                : strings.t("status.disconnecting"))
+                : (root.busyAction === "cleanup"
+                    ? strings.t("status.cleaning")
+                    : strings.t("status.disconnecting")))
             : (root.connected
                 ? strings.t("status.connected").arg(root.country)
                 : strings.t("status.disconnected"))
@@ -277,7 +318,7 @@ BarWidget {
         }
 
         Rectangle {
-          visible: !root.hasNmOpenvpn || !root.hasProfiles || !root.credentialsPermissionsOk || !root.hasCredentials || root.lastError.length > 0
+          visible: !root.hasNmOpenvpn || !root.hasProfiles || !root.credentialsPermissionsOk || !root.hasCredentials || root.pendingCleanup || root.lastError.length > 0
           Layout.fillWidth: true
           radius: Style.cornerRadius
           color: Qt.alpha(Commons.Color.popups.text, 0.12)
@@ -294,13 +335,15 @@ BarWidget {
             font.pixelSize: Style.font.bodySmall
             text: root.lastError.length > 0
               ? root.lastError
-              : (!root.hasNmOpenvpn
-                  ? strings.t("setup.missing_pkg")
-                  : (!root.hasProfiles
-                      ? strings.t("setup.missing_profiles")
-                      : (!root.credentialsPermissionsOk
-                          ? strings.t("setup.bad_creds_perms")
-                          : strings.t("setup.missing_creds"))))
+              : (root.pendingCleanup
+                  ? strings.t("setup.pending_cleanup")
+                  : (!root.hasNmOpenvpn
+                      ? strings.t("setup.missing_pkg")
+                      : (!root.hasProfiles
+                          ? strings.t("setup.missing_profiles")
+                          : (!root.credentialsPermissionsOk
+                              ? strings.t("setup.bad_creds_perms")
+                              : strings.t("setup.missing_creds")))))
           }
         }
 
