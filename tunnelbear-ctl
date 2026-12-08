@@ -8,13 +8,37 @@ BUNDLED_PROFILES_DIR="${SCRIPT_DIR}/profiles"
 CREDS_FILE="${USER_CONFIG_DIR}/credentials"
 
 PASSWD_FILE=""
+TEMP_UNDERLAY_DEV=""
+TEMP_UNDERLAY_ROUTES=()
+TEMP_REMOTE_CONN=""
+TEMP_ORIG_REMOTE=""
+
+cleanup_transition() {
+  local route
+  if [[ -n "${TEMP_UNDERLAY_DEV}" && ${#TEMP_UNDERLAY_ROUTES[@]} -gt 0 ]]; then
+    for route in "${TEMP_UNDERLAY_ROUTES[@]}"; do
+      nmcli device modify "${TEMP_UNDERLAY_DEV}" -ipv4.routes "${route}" >/dev/null 2>&1 || true
+    done
+  fi
+  if [[ -n "${TEMP_REMOTE_CONN}" && -n "${TEMP_ORIG_REMOTE}" ]]; then
+    nmcli connection modify "${TEMP_REMOTE_CONN}" +vpn.data "remote=${TEMP_ORIG_REMOTE}" >/dev/null 2>&1 || true
+  fi
+  TEMP_UNDERLAY_ROUTES=()
+  TEMP_UNDERLAY_DEV=""
+  TEMP_REMOTE_CONN=""
+  TEMP_ORIG_REMOTE=""
+}
+
 cleanup() {
+  cleanup_transition
   if [[ -n "${PASSWD_FILE}" ]]; then
     rm -f -- "${PASSWD_FILE}"
     PASSWD_FILE=""
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 resolve_profiles_dir() {
   if [[ -d "${USER_PROFILES_DIR}" ]] && compgen -G "${USER_PROFILES_DIR}/TunnelBear *.ovpn" >/dev/null 2>&1; then
@@ -31,12 +55,11 @@ has_nm_openvpn() {
 }
 
 credentials_present() {
-  [[ -f "${CREDS_FILE}" && ! -L "${CREDS_FILE}" ]]
+  [[ -e "${CREDS_FILE}" || -L "${CREDS_FILE}" ]]
 }
 
 credentials_permissions_ok() {
-  credentials_present || return 1
-  [[ -O "${CREDS_FILE}" ]] || return 1
+  [[ -f "${CREDS_FILE}" && ! -L "${CREDS_FILE}" && -O "${CREDS_FILE}" ]] || return 1
   local mode
   mode="$(stat -c '%a' "${CREDS_FILE}" 2>/dev/null)" || return 1
   [[ "${mode}" =~ ^[0-7]+$ ]] || return 1
@@ -47,14 +70,156 @@ has_credentials() {
   credentials_permissions_ok && [[ $(wc -l < "${CREDS_FILE}") -ge 2 ]]
 }
 
-active_connection() {
+active_connections() {
   local name type state
   while IFS=: read -r name type state; do
     if [[ "${type}" == "vpn" && "${state}" == "activated" && "${name}" == TunnelBear\ * ]]; then
-      printf '%s' "${name}"
-      return 0
+      printf '%s\n' "${name}"
     fi
   done < <(nmcli -t -f NAME,TYPE,STATE connection show --active 2>/dev/null || true)
+}
+
+active_connection() {
+  local first=""
+  IFS= read -r first < <(active_connections) || true
+  if [[ -n "${first}" ]]; then
+    printf '%s' "${first}"
+    return 0
+  fi
+  return 1
+}
+
+is_connection_active() {
+  local target="$1"
+  local name
+  while IFS= read -r name; do
+    if [[ "${name}" == "${target}" ]]; then
+      return 0
+    fi
+  done < <(active_connections)
+  return 1
+}
+
+parse_ovpn_remote() {
+  local ovpn_file="$1"
+  local line host="" port="" proto=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    line="${line%%#*}"
+    line="${line%%;*}"
+    if [[ "${line}" =~ ^[[:space:]]*remote[[:space:]]+([^[:space:]]+)([[:space:]]+([0-9]+))?([[:space:]]+([[:alpha:]0-9-]+))? ]]; then
+      host="${BASH_REMATCH[1]}"
+      port="${BASH_REMATCH[3]}"
+      proto="${BASH_REMATCH[5]}"
+      if [[ "${host}" == \"*\" && "${#host}" -ge 2 ]]; then
+        host="${host#\"}"
+        host="${host%\"}"
+      elif [[ "${host}" == \'*\' && "${#host}" -ge 2 ]]; then
+        host="${host#\'}"
+        host="${host%\'}"
+      fi
+      if [[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+        break
+      fi
+      host=""
+      port=""
+      proto=""
+    fi
+  done < "${ovpn_file}"
+  [[ -n "${host}" ]] || return 1
+  printf '%s|%s|%s\n' "${host}" "${port}" "${proto}"
+}
+
+format_remote_spec() {
+  local addr="$1" port="${2:-}" proto="${3:-}"
+  local spec="${addr}"
+  if [[ -n "${port}" ]]; then
+    spec="${spec}:${port}"
+    if [[ -n "${proto}" ]]; then
+      spec="${spec}:${proto}"
+    fi
+  fi
+  printf '%s' "${spec}"
+}
+
+is_ipv4() {
+  local ip="$1"
+  [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  local IFS=.
+  local -a octets
+  read -r -a octets <<< "${ip}"
+  local o
+  for o in "${octets[@]}"; do
+    (( 10#${o} >= 0 && 10#${o} <= 255 )) || return 1
+  done
+  return 0
+}
+
+resolve_ipv4_targets() {
+  local host="$1"
+  local limit="${2:-3}"
+  if is_ipv4 "${host}"; then
+    printf '%s\n' "${host}"
+    return 0
+  fi
+  getent ahostsv4 -- "${host}" 2>/dev/null \
+    | awk -v max="${limit}" '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[$1]++ { print $1; if (++n >= max) exit }'
+}
+
+is_connected_underlay_device() {
+  local dev="$1"
+  [[ -n "${dev}" && "${dev}" != "--" && "${dev}" != "lo" && "${dev}" != tun* && "${dev}" != tap* ]] || return 1
+  local dev_state="" gw=""
+  IFS= read -r dev_state < <(nmcli -g GENERAL.STATE device show "${dev}" 2>/dev/null || true) || true
+  [[ "${dev_state}" == 100\ * || "${dev_state}" == "100" || "${dev_state}" == "connected" ]] || return 1
+  IFS= read -r gw < <(nmcli -g IP4.GATEWAY device show "${dev}" 2>/dev/null || true) || true
+  if [[ -n "${gw}" && "${gw}" != "--" ]]; then
+    return 0
+  fi
+  [[ -n "$(ip -4 route show dev "${dev}" 2>/dev/null || true)" ]]
+}
+
+resolve_underlay_device() {
+  local prev_conn="${1:-}"
+  local dev=""
+  if [[ -n "${prev_conn}" ]]; then
+    IFS= read -r dev < <(nmcli -g GENERAL.DEVICES connection show "${prev_conn}" 2>/dev/null || true) || true
+    dev="${dev%%,*}"
+    if is_connected_underlay_device "${dev}"; then
+      printf '%s' "${dev}"
+      return 0
+    fi
+  fi
+
+  local best_dev="" best_metric="" line d m
+  while IFS= read -r line; do
+    d="$(awk '{for (i = 1; i <= NF; i++) if ($i == "dev" && i < NF) { print $(i + 1); exit }}' <<< "${line}")"
+    [[ -n "${d}" && "${d}" != "lo" && "${d}" != tun* && "${d}" != tap* ]] || continue
+    m="$(awk '{for (i = 1; i <= NF; i++) if ($i == "metric" && i < NF) { print $(i + 1); exit }}' <<< "${line}")"
+    m="${m:-0}"
+    [[ "${m}" =~ ^[0-9]+$ ]] || m=0
+    if is_connected_underlay_device "${d}"; then
+      if [[ -z "${best_dev}" || "${m}" -lt "${best_metric}" ]]; then
+        best_dev="${d}"
+        best_metric="${m}"
+      fi
+    fi
+  done < <(ip -4 route show default 2>/dev/null || true)
+  if [[ -n "${best_dev}" ]]; then
+    printf '%s' "${best_dev}"
+    return 0
+  fi
+
+  local type state
+  while IFS=: read -r d type state; do
+    case "${type}" in
+      tun|tap|loopback|wifi-p2p|bridge|wireguard|dummy) continue ;;
+    esac
+    if [[ "${state}" == "connected" ]] && is_connected_underlay_device "${d}"; then
+      printf '%s' "${d}"
+      return 0
+    fi
+  done < <(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null || true)
   return 1
 }
 
@@ -153,7 +318,7 @@ cmd_connect() {
   fi
 
   if ! credentials_permissions_ok; then
-    echo "Credentials file must be owned by you with 600 permissions (chmod 600 ~/.config/tunnelbear-vpn/credentials)" >&2
+    echo "Credentials file must be a regular file owned by you with 600 permissions (chmod 600 ~/.config/tunnelbear-vpn/credentials)" >&2
     exit 1
   fi
 
@@ -166,59 +331,173 @@ cmd_connect() {
   fi
 
   local conn_name="TunnelBear ${country}"
-  local prev_conn=""
-  prev_conn="$(active_connection || true)"
+  local -a prev_conns=()
+  local active_name already_active="false"
+  while IFS= read -r active_name; do
+    [[ -n "${active_name}" ]] || continue
+    if [[ "${active_name}" == "${conn_name}" ]]; then
+      already_active="true"
+    else
+      prev_conns+=("${active_name}")
+    fi
+  done < <(active_connections)
 
-  if [[ "${prev_conn}" == "${conn_name}" ]]; then
+  if [[ "${already_active}" == "true" ]]; then
+    local stale
+    for stale in "${prev_conns[@]}"; do
+      nmcli connection down "${stale}" >/dev/null 2>&1 || true
+    done
     return 0
   fi
 
-  # Prepare and configure the replacement profile before touching the active VPN.
-  if ! nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq "${conn_name}"; then
+  local remote_host="" remote_port="" remote_proto="" orig_remote=""
+  if IFS='|' read -r remote_host remote_port remote_proto < <(parse_ovpn_remote "${ovpn_file}"); then
+    orig_remote="$(format_remote_spec "${remote_host}" "${remote_port}" "${remote_proto}")"
+  fi
+
+  # Prepare and configure the replacement profile before touching any active VPN.
+  if ! nmcli -t -f NAME connection show 2>/dev/null | grep -Fx -- "${conn_name}" >/dev/null; then
     (
       cd "${profiles_dir}"
       nmcli connection import type openvpn file "${ovpn_file}" >/dev/null
     )
   fi
 
+  nmcli connection modify "${conn_name}" -vpn.data dev >/dev/null 2>&1 || true
+
   local modify_args=(
     vpn.user-name "${username}"
     +vpn.data "username=${username}"
+    +vpn.data "dev-type=tun"
   )
+  if [[ -n "${orig_remote}" ]]; then
+    modify_args+=(+vpn.data "remote=${orig_remote}")
+  fi
   local ca_file="${profiles_dir}/openvpn-server-ca.crt"
   if [[ -f "${ca_file}" ]]; then
     modify_args+=(+vpn.data "ca=${ca_file}")
   fi
   nmcli connection modify "${conn_name}" "${modify_args[@]}" >/dev/null
 
-  PASSWD_FILE="$(umask 077 && mktemp)"
+  local tmp_dir="/tmp"
+  if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" && -O "${XDG_RUNTIME_DIR}" && -w "${XDG_RUNTIME_DIR}" ]]; then
+    tmp_dir="${XDG_RUNTIME_DIR}"
+  fi
+  PASSWD_FILE="$(umask 077 && mktemp "${tmp_dir}/tunnelbear-passwd.XXXXXX")"
   printf 'vpn.secrets.password:%s\n' "${password}" > "${PASSWD_FILE}"
 
-  # Disconnect previous TunnelBear tunnel only once the replacement is ready.
-  if [[ -n "${prev_conn}" ]]; then
-    nmcli connection down "${prev_conn}" >/dev/null 2>&1 || true
+  local -a up_args=("${conn_name}")
+
+  # Make-before-break: keep existing VPN(s) active while activating the replacement.
+  # Add temporary /32 underlay routes (metric 55) for the new VPN endpoint(s) so the
+  # OpenVPN handshake binds directly to the physical underlay instead of nesting inside
+  # the existing tunnel, while all regular traffic remains routed through the active VPN.
+  if [[ ${#prev_conns[@]} -gt 0 ]]; then
+    local prev_label="${prev_conns[0]#TunnelBear }"
+    if [[ -z "${remote_host}" ]]; then
+      printf 'Profile %s is missing a remote server directive (kept %s connected)\n' "${country}" "${prev_label}" >&2
+      exit 1
+    fi
+
+    local underlay_dev=""
+    if ! underlay_dev="$(resolve_underlay_device "${prev_conns[0]}")"; then
+      printf 'Could not determine underlying network device (kept %s connected)\n' "${prev_label}" >&2
+      exit 1
+    fi
+
+    local underlay_gw=""
+    IFS= read -r underlay_gw < <(nmcli -g IP4.GATEWAY device show "${underlay_dev}" 2>/dev/null || true) || true
+    if [[ -z "${underlay_gw}" || "${underlay_gw}" == "--" ]]; then
+      underlay_gw="0.0.0.0"
+    fi
+
+    local -a target_ips=()
+    local ip
+    while IFS= read -r ip; do
+      [[ -n "${ip}" ]] && target_ips+=("${ip}")
+    done < <(resolve_ipv4_targets "${remote_host}" 3)
+
+    if [[ ${#target_ips[@]} -eq 0 ]]; then
+      printf 'Could not resolve VPN server %s (kept %s connected)\n' "${remote_host}" "${prev_label}" >&2
+      exit 1
+    fi
+
+    TEMP_UNDERLAY_DEV="${underlay_dev}"
+    local -a pinned_remotes=()
+    local route_spec
+    for ip in "${target_ips[@]}"; do
+      route_spec="${ip}/32 ${underlay_gw} 55"
+      TEMP_UNDERLAY_ROUTES+=("${route_spec}")
+      if ! nmcli device modify "${underlay_dev}" +ipv4.routes "${route_spec}" >/dev/null 2>&1; then
+        cleanup_transition
+        printf 'Could not prepare underlay route for %s (kept %s connected)\n' "${country}" "${prev_label}" >&2
+        exit 1
+      fi
+      pinned_remotes+=("$(format_remote_spec "${ip}" "${remote_port}" "${remote_proto}")")
+    done
+
+    local pinned_remote_str=""
+    printf -v pinned_remote_str '%s ' "${pinned_remotes[@]}"
+    pinned_remote_str="${pinned_remote_str% }"
+
+    TEMP_REMOTE_CONN="${conn_name}"
+    TEMP_ORIG_REMOTE="${orig_remote}"
+    if ! nmcli connection modify "${conn_name}" +vpn.data "remote=${pinned_remote_str}" >/dev/null 2>&1; then
+      cleanup_transition
+      printf 'Could not prepare VPN endpoint for %s (kept %s connected)\n' "${country}" "${prev_label}" >&2
+      exit 1
+    fi
+
+    up_args+=(ifname "${underlay_dev}")
   fi
 
   local err_out
-  if ! err_out="$(nmcli connection up "${conn_name}" passwd-file "${PASSWD_FILE}" 2>&1 >/dev/null)"; then
+  if ! err_out="$(nmcli connection up "${up_args[@]}" passwd-file "${PASSWD_FILE}" 2>&1 >/dev/null)"; then
+    cleanup_transition
     local reason=""
-    if journalctl -n 20 --since "60 seconds ago" -t nm-openvpn --no-pager 2>/dev/null | grep -q "AUTH_FAILED"; then
+    if journalctl -n 20 --since "60 seconds ago" -t nm-openvpn --no-pager 2>/dev/null | grep "AUTH_FAILED" >/dev/null; then
       reason="Authentication failed — check email and password in ~/.config/tunnelbear-vpn/credentials"
     else
       reason="${err_out}"
     fi
 
-    if [[ -n "${prev_conn}" ]]; then
-      if nmcli connection up "${prev_conn}" passwd-file "${PASSWD_FILE}" >/dev/null 2>&1; then
-        printf '%s (restored %s)\n' "${reason}" "${prev_conn#TunnelBear }" >&2
+    if [[ ${#prev_conns[@]} -gt 0 ]]; then
+      local still_active=""
+      if still_active="$(active_connection)"; then
+        printf '%s (kept %s connected)\n' "${reason}" "${still_active#TunnelBear }" >&2
       else
-        printf '%s (failed to restore %s — VPN disconnected)\n' "${reason}" "${prev_conn#TunnelBear }" >&2
+        printf '%s (previous VPN %s is no longer active)\n' "${reason}" "${prev_conns[0]#TunnelBear }" >&2
       fi
     else
       printf '%s\n' "${reason}" >&2
     fi
     exit 1
   fi
+
+  if ! is_connection_active "${conn_name}"; then
+    cleanup_transition
+    if [[ ${#prev_conns[@]} -gt 0 ]]; then
+      local still_active=""
+      if still_active="$(active_connection)"; then
+        printf 'Connection %s did not reach active state (kept %s connected)\n' "${country}" "${still_active#TunnelBear }" >&2
+      else
+        printf 'Connection %s did not reach active state (previous VPN %s is no longer active)\n' "${country}" "${prev_conns[0]#TunnelBear }" >&2
+      fi
+    else
+      printf 'Connection %s did not reach active state\n' "${country}" >&2
+    fi
+    exit 1
+  fi
+
+  # Replacement tunnel is active with its own NetworkManager external-gateway /32 route
+  # (using a distinct metric from our transition metric 55). Remove temporary transition
+  # routes and restore hostname remote before disconnecting old tunnel(s).
+  cleanup_transition
+
+  local prev
+  for prev in "${prev_conns[@]}"; do
+    nmcli connection down "${prev}" >/dev/null 2>&1 || true
+  done
 }
 
 case "${1:-status}" in
