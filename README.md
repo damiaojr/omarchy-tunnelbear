@@ -47,12 +47,12 @@ Add the plugin to Omarchy and place it on the bar:
 
 ```bash
 omarchy plugin add https://github.com/damiaojr/omarchy-tunnelbear --enable
-omarchy bar put io.github.damiaojr.tunnelbear --section right
+omarchy bar put io.github.damiaojr.tunnelbear --section tray
 ```
 
 ## Usage
 
-- **Left-click** the shield icon in the bar to open the country picker panel.
+- **Left-click** the shield icon in the bar tray (`<`) to open the country picker panel.
 - Type to filter countries, press **Enter** or click a country to connect.
 - Click **Disconnect** (or **right-click** the bar icon) to disconnect the active VPN tunnel.
 - If a switch ever leaves unfinished transition cleanup (for example after an interrupted NetworkManager change), click **Retry cleanup** in the panel header or run `./tunnelbear-ctl cleanup` to finish restoring routes and endpoints before switching again.
