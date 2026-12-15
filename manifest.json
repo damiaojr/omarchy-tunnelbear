@@ -4,14 +4,15 @@
   "name": "TunnelBear VPN",
   "version": "1.0.1",
   "author": "damiaojr",
-  "description": "Connect to TunnelBear OpenVPN servers from the Omarchy bar",
+  "license": "MIT",
+  "description": "Connect and switch between 44 TunnelBear OpenVPN locations directly from the Omarchy bar. Features instant keyboard country search, live NetworkManager status, make-before-break server switching, and automatic transition cleanup.",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "TunnelBear VPN",
-    "description": "Connect to TunnelBear OpenVPN servers from the Omarchy bar",
+    "description": "Connect and switch between 44 TunnelBear OpenVPN locations directly from the Omarchy bar. Features instant keyboard country search, live NetworkManager status, make-before-break server switching, and automatic transition cleanup.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "tray"
